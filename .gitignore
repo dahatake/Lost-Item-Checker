@@ -1,0 +1,10 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+.azure/
+*.log
+.env*
+scripts/eval/last-result.json
+web/public/staticwebapp.config.json
+web/public/auth-providers.json

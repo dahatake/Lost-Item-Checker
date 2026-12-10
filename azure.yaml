@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: lost-item-checker
+infra:
+  provider: bicep
+  path: infra
+  module: main
+services:
+  api:
+    project: ./api
+    language: ts
+    host: function
+  web:
+    project: ./web
+    language: ts
+    host: staticwebapp
+    dist: dist
+hooks:
+  prepackage:
+    windows:
+      shell: pwsh
+      run: node web/scripts/gen-swa-config.mjs
+    posix:
+      shell: sh
+      run: node web/scripts/gen-swa-config.mjs
