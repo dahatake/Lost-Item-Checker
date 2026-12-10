@@ -101,6 +101,7 @@ test(`mobile checklist and crypto-shredding (mock API, ${mode})`, async ({ page,
       await page.getByRole('button', { name: '追加', exact: true }).click();
     }
   }
+  await expect(page.getByText(expectedItem, { exact: false })).toBeVisible();
   await page.reload();
   await expect(page.getByText(expectedItem, { exact: false })).toBeVisible();
   await page.getByRole('button', { name: /出発前チェックを始める/ }).click();
