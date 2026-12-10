@@ -12,14 +12,26 @@ test('public deployment protects API and exposes GitHub / Microsoft sign-in', as
   expect(errors).toEqual([]);
 });
 
-for (const cloudPhotoAnalysis of [false, true]) {
-test(`mobile checklist and crypto-shredding (mock API, cloud AI: ${cloudPhotoAnalysis})`, async ({ page }) => {
+for (const mode of ['manual', 'local', 'cloud']) {
+test(`mobile checklist and crypto-shredding (mock API, ${mode})`, async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  const cloudPhotoAnalysis = mode === 'cloud';
+  const expectedItem = mode === 'local' ? 'ノートパソコン' : '合成テスト充電器';
   const stays: Record<string, unknown>[] = [];
   const photos: Record<string, unknown>[] = [];
   const items: Record<string, unknown>[] = [];
   const writes: string[] = [];
   const errors: string[] = [];
   let analyzeCalls = 0;
+  const offOrigin: string[] = [];
+  const modelResponses: number[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.protocol.startsWith('http') && url.origin !== new URL(baseURL!).origin) offOrigin.push(url.origin);
+  });
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname.startsWith('/models/coco-ssd/')) modelResponses.push(response.status());
+  });
   page.on('pageerror', (e) => errors.push(e.message));
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -67,29 +79,39 @@ test(`mobile checklist and crypto-shredding (mock API, cloud AI: ${cloudPhotoAna
   await page.getByPlaceholder('例：〇〇ホテル 1203号室').fill('合成テストホテル');
   await page.getByRole('button', { name: '作成', exact: true }).click();
   await expect(page.getByRole('heading', { name: '合成テストホテル' })).toBeVisible();
-  await page.locator('input[type=file]').last().setInputFiles('public/icon-180.png');
+  await page.locator('input[type=file]').last().setInputFiles(mode === 'local' ? 'tests/thinkpad-cc0.jpg' : 'public/icon-180.png');
   if (cloudPhotoAnalysis) {
-    await page.getByRole('button', { name: /AIで候補を作る/ }).click();
+    await page.getByRole('button', { name: /クラウドAIで候補を作る/ }).click();
     await page.getByRole('button', { name: '同意してAIで解析する' }).click();
     await expect(page.locator('.cand-body input')).toHaveValue('合成テスト充電器');
     await page.getByRole('button', { name: '選んだ1件をチェックリストに追加' }).click();
   } else {
     await expect(page.getByText('写真の平文をサーバーに送らないため、クラウドAI解析は無効です。')).toBeVisible();
-    await expect(page.getByRole('button', { name: /AIで候補を作る/ })).toHaveCount(0);
-    await page.getByRole('button', { name: /手動で追加する/ }).click();
-    await page.getByPlaceholder(/手動で追加/).fill('合成テスト充電器');
-    await page.getByRole('combobox', { name: '対応する写真' }).selectOption('photo-0001');
-    await page.getByRole('button', { name: '追加', exact: true }).click();
+    await expect(page.getByRole('button', { name: /クラウドAIで候補を作る/ })).toHaveCount(0);
+    if (mode === 'local') {
+      await page.getByRole('button', { name: '端末内AIで候補を作る' }).click();
+      await expect(page.getByText('候補は端末内で検出しました。', { exact: false })).toBeVisible({ timeout: 45_000 });
+      expect(modelResponses).toEqual([200, 200, 200, 200, 200, 200]);
+      await expect(page.locator('.cand-body input').filter({ visible: true }).first()).toHaveValue(expectedItem);
+      await page.getByRole('button', { name: /件をチェックリストに追加/ }).click();
+    } else {
+      await page.getByRole('button', { name: /手動で追加する/ }).click();
+      await page.getByPlaceholder(/手動で追加/).fill(expectedItem);
+      await page.getByRole('combobox', { name: '対応する写真' }).selectOption('photo-0001');
+      await page.getByRole('button', { name: '追加', exact: true }).click();
+    }
   }
   await page.reload();
-  await expect(page.getByText('合成テスト充電器', { exact: false })).toBeVisible();
+  await expect(page.getByText(expectedItem, { exact: false })).toBeVisible();
   await page.getByRole('button', { name: /出発前チェックを始める/ }).click();
-  await expect(page.getByRole('img', { name: '合成テスト充電器を撮影した写真' })).toBeVisible();
-  await page.getByRole('button', { name: /合成テスト充電器/ }).click();
+  await expect(page.getByRole('img', { name: `${expectedItem}を撮影した写真` })).toBeVisible();
+  await page.getByRole('button', { name: new RegExp(expectedItem) }).click();
   await expect(page.getByText('登録した項目をすべて確認しました。', { exact: false })).toBeVisible();
   expect(writes.join('')).not.toContain('合成テスト');
+  expect(writes.join('')).not.toContain(expectedItem);
   expect(writes.join('')).not.toContain('机の上');
   expect(analyzeCalls).toBe(cloudPhotoAnalysis ? 1 : 0);
+  expect(offOrigin).toEqual([]);
   expect(String(photos[0].blob)).not.toContain('data:image');
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: /今すぐ削除して終了/ }).click();

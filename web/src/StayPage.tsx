@@ -244,6 +244,7 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
   const [photo, setPhoto] = useState<{ id: string; url: string; b64: string } | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [decision, setDecision] = useState(true);
+  const [local, setLocal] = useState(false);
   const [remember, setRemember] = useState(false);
   const [showFixtures, setShowFixtures] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -271,18 +272,22 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
     await onDone();
   };
 
-  const analyze = async () => {
+  const analyze = async (onDevice: boolean) => {
     if (!photo) return;
-    if (remember) localStorage.setItem(CONSENT_KEY, '1');
+    if (!onDevice && !me.cloudPhotoAnalysis) return;
+    if (!onDevice && remember) localStorage.setItem(CONSENT_KEY, '1');
+    setLocal(onDevice);
     setStep('analyzing');
     setError(null);
     try {
-      const res = await api.analyze(photo.b64);
-      setDecision(res.decision);
-      setDrafts(res.items.map((c) => ({ ...c, selected: c.bucket !== 'fixture' })));
+      const result = onDevice
+        ? { items: await (await import('./localDetector')).detectLocally(photo.url), decision: false }
+        : await api.analyze(photo.b64);
+      setDecision(result.decision);
+      setDrafts(result.items.map((c) => ({ ...c, selected: c.bucket !== 'fixture' })));
       setStep('review');
     } catch (e) {
-      setError(errorText(e));
+      setError(onDevice ? `端末内の画像解析に失敗しました。手動で追加できます。（${errorText(e)}）` : errorText(e));
       setStep('choose');
     }
   };
@@ -316,17 +321,18 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
       {photo && <img src={photo.url} alt="撮影した写真" className="preview" />}
       {error && <p className="error">{error}</p>}
 
-      {step === 'analyzing' && <p className="muted">{photo ? 'AIが写真から持ち物を探しています…' : '写真を暗号化して保存しています…'}</p>}
+      {step === 'analyzing' && <p className="muted" role="status">{photo ? (local ? '端末内のAIで解析中…（初回はモデルを読み込みます）' : 'クラウドAIが写真を解析中…') : '写真を暗号化して保存しています…'}</p>}
 
       {step === 'choose' && (
         <>
           {photo && <p className="small">写真を暗号化して保存しました。チェックリストの作り方を選んでください。</p>}
+          <button className="btn btn-primary" disabled={!photo} onClick={() => analyze(true)}>端末内AIで候補を作る</button>
           {me.cloudPhotoAnalysis ? <button
             className="btn btn-primary"
             disabled={!photo}
-            onClick={() => (localStorage.getItem(CONSENT_KEY) ? analyze() : setStep('consent'))}
+            onClick={() => (localStorage.getItem(CONSENT_KEY) ? analyze(false) : setStep('consent'))}
           >
-            🤖 AIで候補を作る（1日{me.analyzeDailyLimit}回まで）
+            クラウドAIで候補を作る（1日{me.analyzeDailyLimit}回まで）
           </button> : <p className="small">写真の平文をサーバーに送らないため、クラウドAI解析は無効です。</p>}
           <button className="btn" onClick={finish}>
             ✍️ 手動で追加する（AIに送信しない）
@@ -348,7 +354,7 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
           <label className="check">
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> 次回からこの説明を表示しない
           </label>
-          <button className="btn btn-primary" onClick={analyze}>
+          <button className="btn btn-primary" onClick={() => analyze(false)}>
             同意してAIで解析する
           </button>
           <button className="btn" onClick={() => setStep('choose')}>
@@ -359,8 +365,9 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
 
       {(step === 'review' || step === 'saving') && (
         <>
-          {!decision && <p className="small muted">※ 持ち物/備品の判定モデルが利用できなかったため、すべて候補として表示しています。</p>}
-          {drafts.length === 0 && <p className="muted">持ち物は見つかりませんでした。手動で追加できます。</p>}
+          {local && <p className="small muted">候補は端末内で検出しました。ホテル備品との区別や、対応外の品物は手動で確認してください。</p>}
+          {!local && !decision && <p className="small muted">※ 持ち物/備品の判定モデルが利用できなかったため、すべて候補として表示しています。</p>}
+          {drafts.length === 0 && <p className="muted">候補は見つかりませんでした。手動で追加できます。</p>}
           {GROUPS.map(({ bucket, title, hint }) => {
             const list = drafts.map((d, i) => ({ d, i })).filter(({ d }) => d.bucket === bucket);
             if (list.length === 0) return null;
@@ -370,7 +377,7 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
                 <h3 onClick={() => bucket === 'fixture' && setShowFixtures(!showFixtures)}>
                   {title}（{list.length}）{bucket === 'fixture' && (showFixtures ? ' ▲' : ' ▼')}
                 </h3>
-                <p className="small muted">{hint}</p>
+                <p className="small muted">{local ? '写真から検出した品物。自分の持ち物だけを選択してください。' : hint}</p>
                 {!collapsed &&
                   list.map(({ d, i }) => (
                     <div key={i} className="cand">

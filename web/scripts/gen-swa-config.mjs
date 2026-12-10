@@ -124,7 +124,7 @@ export function buildConfig(env) {
     ],
     navigationFallback: {
       rewrite: '/index.html',
-      exclude: ['/assets/*', '/api/*', '/.auth/*', '/*.{svg,png,json,webmanifest,ico,txt}'],
+      exclude: ['/assets/*', '/models/*', '/api/*', '/.auth/*', '/*.{svg,png,json,webmanifest,ico,txt}'],
     },
     globalHeaders: {
       'Content-Security-Policy': CSP,

@@ -8,3 +8,4 @@ playwright-report/
 scripts/eval/last-result.json
 web/public/staticwebapp.config.json
 web/public/auth-providers.json
+web/public/models/
