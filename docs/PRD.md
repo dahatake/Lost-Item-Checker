@@ -72,7 +72,7 @@ flowchart TD
 - Web: React / TypeScript / Vite。外部CDN・解析用SDKなし。
 - API: Azure Functions Node.js 22。Static Web Appsとのリンク経由で利用し、直アクセスはEasy Authで拒否する。
 - データアクセス: Managed Identity とStorage Blob Data RBAC。アカウントキー認証は無効。
-- Storage（データ用コンテナー `data` を含む）: publicNetworkAccess無効、Blob用Private Endpoint 1つとPrivate DNSで接続する。組織ポリシーを緩和しない。
+- Storage（データ用コンテナー `data` を含む）: publicNetworkAccess無効、Blob用Private Endpoint 1つとPrivate DNSで接続する。組織ポリシーを緩和しない。メタデータもBlobに保存する。Table Storageは採用しない。組織ポリシー `StorageAccount_PublicNetwork_Modify` で公開接続が強制的に無効化され、Private Endpointはサブリソース（blob/table）ごとに必要になる。そのためTable用のPrivate EndpointとDNSゾーンが追加で必要になり、費用が下がらない。
 - リージョン: Functions/Storage/監視はJapan East、SWAはEast Asia、FoundryはAustralia East。
 - ホーム画面追加用manifest/iconあり。Service Workerは使用せず、写真やAPIをオフラインキャッシュしない。
 
