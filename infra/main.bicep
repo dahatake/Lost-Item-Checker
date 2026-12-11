@@ -45,7 +45,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   properties: {
     sku: { name: 'PerGB2018' }
     retentionInDays: 30
-    workspaceCapping: { dailyQuotaGb: 1 }
+    workspaceCapping: { dailyQuotaGb: json('0.023') }
   }
 }
 
@@ -313,7 +313,11 @@ resource func 'Microsoft.Web/sites@2024-04-01' = {
           authentication: { type: 'SystemAssignedIdentity' }
         }
       }
-      scaleAndConcurrency: { maximumInstanceCount: 40, instanceMemoryMB: 2048 }
+      scaleAndConcurrency: {
+        maximumInstanceCount: 10
+        instanceMemoryMB: 512
+        alwaysReady: []
+      }
       runtime: { name: 'node', version: '22' }
     }
     siteConfig: {
@@ -332,7 +336,6 @@ resource func 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'DECISION_DEPLOYMENT', value: decisionDeployment.name }
         { name: 'ANALYZE_DAILY_LIMIT', value: string(analyzeDailyLimit) }
         { name: 'ENABLE_CLOUD_PHOTO_ANALYSIS', value: string(enableCloudPhotoAnalysis) }
-        { name: 'ALLOWED_AAD_DOMAINS', value: 'microsoft.com' }
         { name: 'ALLOWED_SOCIAL_PROVIDERS', value: 'github,google,apple,twitter,facebook,line' }
       ]
     }

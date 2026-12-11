@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test';
 
-test('public deployment protects API and exposes GitHub / Microsoft sign-in', async ({ page, request }) => {
+test('public deployment protects API and exposes GitHub but not Microsoft sign-in', async ({ page, request }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
   await expect(page.getByRole('link', { name: 'GitHub でログイン' })).toBeVisible();
-  await expect(page.getByRole('link', { name: /Microsoft.*ログイン/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Microsoft.*ログイン/ })).toHaveCount(0);
+  expect((await request.get('/.auth/login/aad', { maxRedirects: 0 })).status()).toBe(404);
   expect((await request.get('/api/me')).status()).toBe(401);
   const response = await request.get('/', { failOnStatusCode: true });
   expect(response.headers()['content-security-policy']).toContain("script-src 'self'");

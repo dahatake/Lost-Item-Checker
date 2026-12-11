@@ -15,11 +15,11 @@ describe('authorize', () => {
       expect(authorize(principal(p, 'someone'), policy).ok).toBe(true);
     }
   });
-  it('allows Entra ID only for @microsoft.com', () => {
-    expect(authorize(principal('aad', 'Alice@Microsoft.com'), policy).ok).toBe(true);
-    expect(authorize(principal('aad', 'bob@contoso.com'), policy)).toMatchObject({ ok: false, status: 403 });
-    expect(authorize(principal('aad', 'eve@microsoft.com.evil.com'), policy)).toMatchObject({ ok: false, status: 403 });
-    expect(authorize(principal('aad', 'eve@sub.microsoft.com'), policy)).toMatchObject({ ok: false, status: 403 });
+  it('rejects existing Entra sessions even if a stale configuration allows aad', () => {
+    const stale = policyFromEnv({ ALLOWED_AAD_DOMAINS: 'microsoft.com', ALLOWED_SOCIAL_PROVIDERS: 'aad,github' });
+    expect(authorize(principal('aad', 'Alice@Microsoft.com'), stale)).toMatchObject({
+      ok: false, status: 403, reason: 'provider_not_allowed',
+    });
   });
   it('rejects missing, malformed and unauthenticated principals', () => {
     expect(authorize(parsePrincipal(undefined), policy)).toMatchObject({ ok: false, status: 401 });

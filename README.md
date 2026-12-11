@@ -6,7 +6,7 @@
 
 ## 利用方法
 
-1. GitHub、または `@microsoft.com` のMicrosoft組織アカウントでログイン。
+1. GitHubまたは設定済みのSNSアカウントでログイン。Microsoft組織アカウントは利用できません。
 2. 宿泊先・チェックイン/アウト日・タイムゾーンを登録。
 3. 写真を撮影/選択し、端末内AIで候補を作成。見つからない項目は手動で追加。
 4. 「出発前チェック」で写真を見て、一つずつ本人がチェック。
@@ -17,6 +17,8 @@
 **重要:** 本番の既定構成ではクラウドAI画像解析を無効にし、写真の候補作成をブラウザ内で行います。初回は同じサイトから約19 MBのモデルを取得します。対応品目には限りがあり、例えば充電ケーブル・パスポートは手動で追加してください。Web配信コードを改変できる開発者を暗号学的に排除するものではありません。詳細・削除の限界は [PRD](docs/PRD.md) を確認してください。
 
 ## 開発・検証
+
+低頻度利用向けに、APIはFunctions Flex Consumption（512 MB・常駐0台・最大10台）、DBはCosmos Serverlessを使用します。初回アクセスは遅くなる場合があります。画像解析は端末内で行い、Log Analyticsは0.023 GB/日の取り込み上限を設定しています。ただしSWA Standard・Private Endpoint等の固定費は残ります。[費用と制約](docs/PRD.md#10-性能予算運用)を参照してください。
 
 開発には Node.js 22.12 以降の LTS 版、npm、Azure CLI、Azure Developer CLIを使用します。Function本番ランタイムはNode.js 22。
 
@@ -58,7 +60,7 @@ azd deploy
 
 ### SNS追加
 
-GitHubは既定で利用可能。Google/Apple/X/Facebook/LINEを追加する場合は各IdPでOAuth/OIDCアプリ登録し、秘密値をSWAアプリ設定へ保存。ビルド環境へ対応するclient IDを設定すると `web/scripts/gen-swa-config.mjs` が構成とログインボタンを生成します。カスタム認証ではMicrosoft/GitHubもカスタム登録が必要です。設定名とコールバックは [PRDの認証節](docs/PRD.md#9-認証プロバイダー追加) を参照。
+GitHubは既定で利用可能。Facebook/X/Google/Apple/LINEを追加する場合は各IdPでOAuth/OIDCアプリ登録し、IDと秘密値をSWAアプリ設定へ保存します。ビルド環境へ対応するIDを設定すると `web/scripts/gen-swa-config.mjs` が構成とログインボタンを生成します。カスタム認証ではGitHubのカスタム登録も必要です。設定名とコールバックは [PRDの認証節](docs/PRD.md#9-認証プロバイダー追加) を参照。
 
 ### Decision評価
 

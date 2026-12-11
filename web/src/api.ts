@@ -107,7 +107,6 @@ export const api = {
 export const ERROR_TEXT: Record<string, string> = {
   not_signed_in: 'ログインが必要です。',
   cloud_photo_analysis_disabled: '写真のプライバシー保護のため、クラウドAI解析は無効です。',
-  aad_domain_not_allowed: 'Microsoft アカウントは @microsoft.com のみ利用できます。',
   provider_not_allowed: 'このログイン方法は許可されていません。',
   not_found: '見つかりませんでした（期限切れで削除された可能性があります）。',
   checkout_before_checkin: 'チェックアウト日はチェックイン日以降にしてください。',

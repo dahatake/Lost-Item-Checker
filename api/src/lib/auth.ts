@@ -6,8 +6,6 @@ export interface ClientPrincipal {
 }
 
 export interface AuthPolicy {
-  /** Email domains allowed for Microsoft Entra ID sign-in (e.g. microsoft.com). */
-  aadDomains: string[];
   /** Social identity providers allowed for anyone (SWA provider names). */
   socialProviders: string[];
 }
@@ -23,7 +21,6 @@ export function policyFromEnv(env: NodeJS.ProcessEnv = process.env): AuthPolicy 
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
   return {
-    aadDomains: list(env.ALLOWED_AAD_DOMAINS, 'microsoft.com'),
     socialProviders: list(env.ALLOWED_SOCIAL_PROVIDERS, 'github,google,apple,twitter,facebook,line'),
   };
 }
@@ -49,7 +46,7 @@ export function parsePrincipal(header: string | null | undefined): ClientPrincip
 /**
  * Decide whether a signed-in principal may use the app.
  * - Social providers (GitHub, Google, Apple, X, Facebook, LINE) are open to anyone.
- * - Microsoft Entra ID ("aad") is limited to corporate accounts whose sign-in name ends with an allowed domain.
+ * - Microsoft Entra ID ("aad") is not accepted, including existing sessions.
  */
 export function authorize(principal: ClientPrincipal | null, policy: AuthPolicy): AuthResult {
   if (!principal || !principal.userRoles.includes('authenticated')) {
@@ -57,11 +54,7 @@ export function authorize(principal: ClientPrincipal | null, policy: AuthPolicy)
   }
   const provider = principal.identityProvider;
   if (provider === 'aad') {
-    const email = principal.userDetails.trim().toLowerCase();
-    const at = email.lastIndexOf('@');
-    const domain = at > 0 ? email.slice(at + 1) : '';
-    if (domain && policy.aadDomains.includes(domain)) return { ok: true, principal };
-    return { ok: false, status: 403, reason: 'aad_domain_not_allowed' };
+    return { ok: false, status: 403, reason: 'provider_not_allowed' };
   }
   if (policy.socialProviders.includes(provider)) return { ok: true, principal };
   return { ok: false, status: 403, reason: 'provider_not_allowed' };

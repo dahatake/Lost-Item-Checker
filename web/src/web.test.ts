@@ -86,27 +86,29 @@ describe('image sizing', () => {
 });
 
 describe('SWA config generation', () => {
-  it('prebuilt mode: GitHub + Microsoft, no custom auth block', () => {
-    const r = buildConfig({});
+  it('keeps managed GitHub and blocks Microsoft even with a legacy setting', () => {
+    const r = buildConfig({ AAD_CLIENT_ID: 'legacy' });
     expect(r.mode).toBe('prebuilt');
     expect(r.config.auth).toBeUndefined();
-    expect(r.providers.map((p: { id: string }) => p.id).sort()).toEqual(['aad', 'github']);
+    expect(r.providers.map((p: { id: string }) => p.id)).toEqual(['github']);
+    expect(r.config.routes).toContainEqual({ route: '/.auth/login/aad', statusCode: 404 });
     expect(r.config.routes).toContainEqual({ route: '/api/*', allowedRoles: ['authenticated'] });
     expect(r.config.globalHeaders['Content-Security-Policy']).toContain("frame-ancestors 'none'");
   });
-  it('custom mode when SNS credentials exist; Entra pinned to the Microsoft tenant; LINE via OIDC', () => {
-    const r = buildConfig({ GOOGLE_CLIENT_ID: 'g', LINE_CLIENT_ID: 'l', AAD_CLIENT_ID: 'a', GITHUB_CLIENT_ID: 'h' });
+  it('configures registered social providers without serializing credentials', () => {
+    const r = buildConfig({
+      LINE_CLIENT_ID: 'l', AAD_CLIENT_ID: 'a', GITHUB_CLIENT_ID: 'h', FACEBOOK_APP_ID: 'f', TWITTER_CONSUMER_KEY: 't',
+    });
     expect(r.mode).toBe('custom');
     const idp = r.config.auth.identityProviders;
-    expect(idp.azureActiveDirectory.registration.openIdIssuer).toContain('72f988bf-86f1-41af-91ab-2d7cd011db47');
-    expect(idp.google.registration.clientIdSettingName).toBe('GOOGLE_CLIENT_ID');
+    expect(r.providers.map((p: { id: string }) => p.id)).toEqual(['github', 'line', 'twitter', 'facebook']);
+    expect(idp.azureActiveDirectory).toBeUndefined();
+    expect(idp.facebook.registration.appSecretSettingName).toBe('FACEBOOK_APP_SECRET');
+    expect(idp.twitter.registration.consumerSecretSettingName).toBe('TWITTER_CONSUMER_SECRET');
     expect(idp.customOpenIdConnectProviders.line.registration.openIdConnectConfiguration.wellKnownOpenIdConfiguration).toContain('access.line.me');
-    expect(JSON.stringify(r.config)).not.toMatch(/"g"|"l"|"a"|"h"/);
-    expect(r.warnings).toEqual([]);
+    expect(JSON.stringify(r.config)).not.toMatch(/"l"|"a"|"h"|"f"|"t"/);
   });
-  it('warns when custom mode would silently drop Microsoft / GitHub', () => {
-    const r = buildConfig({ APPLE_CLIENT_ID: 'x' });
-    expect(r.providers.map((p: { id: string }) => p.id)).toEqual(['apple']);
-    expect(r.warnings.length).toBe(2);
+  it('fails rather than silently dropping GitHub when adding a provider', () => {
+    expect(() => buildConfig({ FACEBOOK_APP_ID: 'f' })).toThrow(/GITHUB_CLIENT_ID/);
   });
 });
