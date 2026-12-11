@@ -3,7 +3,7 @@ targetScope = 'resourceGroup'
 @description('azd environment name')
 param environmentName string
 
-@description('Region for data plane (Cosmos DB / Functions / monitoring)')
+@description('Region for data plane (Storage / Functions / monitoring)')
 param location string = resourceGroup().location
 
 @description('Region for Static Web Apps (eastasia is closest to Japan)')
@@ -17,7 +17,7 @@ param chatCapacity int = 30
 param decisionSkuName string = 'GlobalStandard'
 param decisionCapacity int = 10
 
-@description('Optional principal (object id) granted read-only Cosmos data access for the at-rest audit script')
+@description('Optional principal (object id) granted read-only data access for the at-rest audit script')
 param auditorPrincipalId string = ''
 
 @description('Max AI analyses per user per UTC day')
@@ -58,78 +58,6 @@ resource appi 'Microsoft.Insights/components@2020-02-02' = {
     Application_Type: 'web'
     WorkspaceResourceId: logs.id
     DisableLocalAuth: true
-  }
-}
-
-// ---------- Cosmos DB (serverless, Entra-only) ----------
-resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
-  name: 'cosmos-${token}'
-  location: location
-  kind: 'GlobalDocumentDB'
-  tags: tags
-  properties: {
-    databaseAccountOfferType: 'Standard'
-    locations: [ { locationName: location, failoverPriority: 0 } ]
-    capabilities: [ { name: 'EnableServerless' } ]
-    disableLocalAuth: true
-    // Data plane reachable only through the private endpoint (also enforced by org policy).
-    publicNetworkAccess: 'Disabled'
-    minimalTlsVersion: 'Tls12'
-    backupPolicy: {
-      type: 'Periodic'
-      periodicModeProperties: {
-        backupIntervalInMinutes: 240
-        backupRetentionIntervalInHours: 8
-        backupStorageRedundancy: 'Local'
-      }
-    }
-  }
-}
-
-resource cosmosDb 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-11-15' = {
-  parent: cosmos
-  name: 'lic'
-  properties: { resource: { id: 'lic' } }
-}
-
-resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
-  parent: cosmosDb
-  name: 'data'
-  properties: {
-    resource: {
-      id: 'data'
-      partitionKey: { paths: [ '/userId' ], kind: 'Hash' }
-      // Safety net: an item without its own ttl expires 45 days after its last write.
-      defaultTtl: 3888000
-      indexingPolicy: {
-        indexingMode: 'consistent'
-        includedPaths: [ { path: '/type/?' }, { path: '/stayId/?' } ]
-        excludedPaths: [ { path: '/*' } ]
-      }
-    }
-  }
-}
-
-var cosmosDataContributor = '00000000-0000-0000-0000-000000000002'
-var cosmosDataReader = '00000000-0000-0000-0000-000000000001'
-
-resource cosmosFuncRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-11-15' = {
-  parent: cosmos
-  name: guid(cosmos.id, func.id, cosmosDataContributor)
-  properties: {
-    roleDefinitionId: '${cosmos.id}/sqlRoleDefinitions/${cosmosDataContributor}'
-    principalId: func.identity.principalId
-    scope: cosmos.id
-  }
-}
-
-resource cosmosAuditorRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-11-15' = if (!empty(auditorPrincipalId)) {
-  parent: cosmos
-  name: guid(cosmos.id, auditorPrincipalId, cosmosDataReader)
-  properties: {
-    roleDefinitionId: '${cosmos.id}/sqlRoleDefinitions/${cosmosDataReader}'
-    principalId: auditorPrincipalId
-    scope: cosmos.id
   }
 }
 
@@ -206,7 +134,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   }
 }
 
-// ---------- Private networking: Functions -> Storage / Cosmos over private endpoints ----------
+// ---------- Private networking: Functions -> Storage over a private endpoint ----------
 resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: 'vnet-${token}'
   location: location
@@ -239,7 +167,6 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
 
 var privateLinks = [
   { name: 'blob', zone: 'privatelink.blob.${environment().suffixes.storage}', target: storage.id, group: 'blob' }
-  { name: 'cosmos', zone: 'privatelink.documents.azure.com', target: cosmos.id, group: 'Sql' }
 ]
 
 resource dnsZones 'Microsoft.Network/privateDnsZones@2024-06-01' = [for pl in privateLinks: {
@@ -285,6 +212,34 @@ resource deployContainer 'Microsoft.Storage/storageAccounts/blobServices/contain
   name: 'app-package'
 }
 
+// User data: encrypted photo blobs and stay JSON. Each blob carries 'expiresat' metadata and is
+// deleted by the hourly purge function; the lifecycle rule is only a backstop.
+resource dataContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: 'data'
+  properties: { publicAccess: 'None' }
+}
+
+resource lifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
+  parent: storage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          name: 'data-backstop'
+          enabled: true
+          type: 'Lifecycle'
+          definition: {
+            filters: { blobTypes: [ 'blockBlob' ], prefixMatch: [ 'data/' ] }
+            actions: { baseBlob: { delete: { daysAfterModificationGreaterThan: 400 } } }
+          }
+        }
+      ]
+    }
+  }
+}
+
 resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   name: 'plan-${token}'
   location: location
@@ -328,9 +283,8 @@ resource func 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appi.properties.ConnectionString }
         { name: 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', value: 'Authorization=AAD' }
-        { name: 'COSMOS_ENDPOINT', value: cosmos.properties.documentEndpoint }
-        { name: 'COSMOS_DATABASE', value: 'lic' }
-        { name: 'COSMOS_CONTAINER', value: 'data' }
+        { name: 'DATA_ACCOUNT_URL', value: storage.properties.primaryEndpoints.blob }
+        { name: 'DATA_CONTAINER', value: dataContainer.name }
         { name: 'FOUNDRY_ENDPOINT', value: foundry.properties.endpoint }
         { name: 'CHAT_DEPLOYMENT', value: chatDeployment.name }
         { name: 'DECISION_DEPLOYMENT', value: decisionDeployment.name }
@@ -350,6 +304,16 @@ resource funcStorageRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataOwner)
     principalId: func.identity.principalId
     principalType: 'ServicePrincipal'
+  }
+}
+
+var storageBlobDataReader = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+resource auditorStorageRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(auditorPrincipalId)) {
+  scope: storage
+  name: guid(storage.id, auditorPrincipalId, storageBlobDataReader)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataReader)
+    principalId: auditorPrincipalId
   }
 }
 
@@ -413,7 +377,7 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = if (!empty(budgetCo
 }
 
 output AZURE_LOCATION string = location
-output COSMOS_ENDPOINT string = cosmos.properties.documentEndpoint
+output DATA_ACCOUNT_URL string = storage.properties.primaryEndpoints.blob
 output FOUNDRY_ENDPOINT string = foundry.properties.endpoint
 output CHAT_DEPLOYMENT string = chatDeployment.name
 output DECISION_DEPLOYMENT string = decisionDeployment.name
@@ -421,4 +385,4 @@ output FUNCTION_APP_NAME string = func.name
 output STATIC_WEB_APP_NAME string = swa.name
 output WEB_URL string = 'https://${swa.properties.defaultHostname}'
 output AUDIT_SUBNET_ID string = '${vnet.id}/subnets/audit'
-output COSMOS_ACCOUNT_NAME string = cosmos.name
+output STORAGE_ACCOUNT_NAME string = storage.name

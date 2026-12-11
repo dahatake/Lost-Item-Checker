@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { applyDecisions, bucketOf, buildDecisionRequest } from './ai';
 import { authorize, ownerKey, parsePrincipal, policyFromEnv } from './auth';
-import { stayExpiryMs, ttlSeconds, validateStayDates } from './ttl';
+import { expiredBlobs, ORPHAN_GRACE_MS, parseExpires } from './retention';
+import { stayExpiryMs, validateStayDates } from './ttl';
 import { isSealed } from './validate';
 
 const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64');
@@ -51,10 +52,6 @@ describe('stay expiry / ttl', () => {
     expect(new Date(stayExpiryMs('2026-09-05', 'America/Santiago')).toISOString()).toBe('2026-09-06T04:00:00.000Z');
     expect(new Date(stayExpiryMs('2026-10-31', 'America/Havana')).toISOString()).toBe('2026-11-01T04:00:00.000Z');
   });
-  it('ttl is relative to now and never below 1', () => {
-    expect(ttlSeconds(10_000, 0)).toBe(10);
-    expect(ttlSeconds(0, 10_000)).toBe(1);
-  });
   it('validates dates', () => {
     const now = Date.parse('2026-12-10T10:00:00Z');
     expect(validateStayDates('2026-12-10', '2026-12-12', 'Asia/Tokyo', now).ok).toBe(true);
@@ -100,5 +97,32 @@ describe('sealed payload validation', () => {
     expect(isSealed({ iv: 'short', ct }, 1000)).toBe(false);
     expect(isSealed({ iv, ct: 'plain text!' }, 1000)).toBe(false);
     expect(isSealed({ iv, ct }, 10)).toBe(false);
+  });
+});
+
+describe('expiredBlobs', () => {
+  const h = 'a'.repeat(64);
+  const now = 10 * ORPHAN_GRACE_MS;
+  const hour = 60 * 60 * 1000;
+  const b = (name: string, expiresAt: number | null, lastModified = now - 2 * hour) => ({ name, expiresAt, lastModified });
+  it('deletes blobs whose expiry has passed and keeps live stays intact', () => {
+    const live = [b(`u/${h}/s/s1/stay.json`, now + 1), b(`u/${h}/s/s1/p/x.json`, now + 1), b(`u/${h}/s/s1/t/x.json`, now + 1)];
+    const dead = [b(`u/${h}/s/s2/stay.json`, now), b(`u/${h}/s/s2/p/y.json`, now - 1), b(`u/${h}/q/2026-01-01.json`, now - 1)];
+    expect(expiredBlobs([...live, ...dead], now).sort()).toEqual(dead.map((x) => x.name).sort());
+  });
+  it('deletes photos orphaned by a missing or expired stay.json after an hour', () => {
+    const orphanOld = b(`u/${h}/s/s3/p/z.json`, now + 999);
+    const orphanFresh = b(`u/${h}/s/s4/p/z.json`, now + 999, now - 1000);
+    expect(expiredBlobs([orphanOld, orphanFresh], now)).toEqual([orphanOld.name]);
+  });
+  it('deletes blobs without expiry metadata only after the grace period', () => {
+    const old = b('u/x/unknown', null, now - ORPHAN_GRACE_MS - 1);
+    const fresh = b('u/x/unknown2', null, now - 1);
+    expect(expiredBlobs([old, fresh], now)).toEqual([old.name]);
+  });
+  it('parses only plausible epoch-ms metadata', () => {
+    expect(parseExpires({ expiresat: '1767225600000' })).toBe(1767225600000);
+    expect(parseExpires({ expiresat: 'abc' })).toBeNull();
+    expect(parseExpires(undefined)).toBeNull();
   });
 });

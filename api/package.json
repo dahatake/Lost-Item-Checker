@@ -12,9 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@azure/cosmos": "^4.2.0",
     "@azure/functions": "^4.6.0",
-    "@azure/identity": "^4.5.0"
+    "@azure/identity": "^4.5.0",
+    "@azure/storage-blob": "^12.34.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

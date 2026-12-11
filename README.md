@@ -18,7 +18,7 @@
 
 ## 開発・検証
 
-低頻度利用向けに、APIはFunctions Flex Consumption（512 MB・常駐0台・最大10台）、DBはCosmos Serverlessを使用します。初回アクセスは遅くなる場合があります。画像解析は端末内で行い、Log Analyticsは0.023 GB/日の取り込み上限を設定しています。ただしSWA Standard・Private Endpoint等の固定費は残ります。[費用と制約](docs/PRD.md#10-性能予算運用)を参照してください。
+低頻度利用向けに、APIはFunctions Flex Consumption（512 MB・常駐0台・最大10台）、データはBlob Storage（毎時の削除関数で期限切れを消去）を使用します。初回アクセスは遅くなる場合があります。画像解析は端末内で行い、Log Analyticsは0.023 GB/日の取り込み上限を設定しています。ただしSWA Standard・Private Endpoint等の固定費は残ります。[費用と制約](docs/PRD.md#10-性能予算運用)を参照してください。
 
 開発には Node.js 22.12 以降の LTS 版、npm、Azure CLI、Azure Developer CLIを使用します。Function本番ランタイムはNode.js 22。
 
@@ -40,7 +40,7 @@ npm run test:e2e
 
 ## Azure配置
 
-`azure.yaml` と `infra/main.bicep` を使用。SWA Standard、Functions Flex、Cosmos Serverless、Foundry 2モデル、Storage、VNet/Private Endpoint/DNS、監視、予算アラートを構築します。
+`azure.yaml` と `infra/main.bicep` を使用。SWA Standard、Functions Flex、Blobデータ保存、Foundry 2モデル、Storage、VNet/Private Endpoint/DNS、監視、予算アラートを構築します。
 
 ```powershell
 az login
@@ -74,8 +74,9 @@ Azure認証とCognitive Services User権限が必要。テキスト40ケース�
 ### 保存監査
 
 ```powershell
-$env:COSMOS_ENDPOINT = 'https://<cosmos-account>.documents.azure.com:443/'
+$env:DATA_ACCOUNT_URL = 'https://<storage-account>.blob.core.windows.net'
+$env:DATA_CONTAINER = 'data'
 node scripts\verify-at-rest.mjs
 ```
 
-Cosmos Data ReaderとPrivate Endpointへの接続が必要。監査用の合成データを作成してから実行してください。データが0件なら失敗し、写真や品名は出力しません。
+Storage Blob Data ReaderとPrivate Endpointへの接続が必要。監査用の合成データを `node scripts\smoke-blob.mjs` 等で作成してから実行してください。データが0件なら失敗し、写真や品名は出力しません。

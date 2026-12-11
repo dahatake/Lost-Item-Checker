@@ -71,14 +71,6 @@ export function localToday(nowMs: number, tz: string): string {
   );
 }
 
-/**
- * Cosmos DB `ttl` is relative to the item's last write (_ts), so it must be recomputed on every write.
- * Returns whole seconds, at least 1.
- */
-export function ttlSeconds(expiryMs: number, nowMs: number): number {
-  return Math.max(1, Math.ceil((expiryMs - nowMs) / 1000));
-}
-
 export type StayDatesResult = { ok: true; expiresAt: number } | { ok: false; error: string };
 
 export function validateStayDates(checkIn: string, checkOut: string, tz: string, nowMs: number): StayDatesResult {

@@ -48,7 +48,7 @@
 | CHECK-01 | 本人によるチェック | 自動チェックしない。写真を表示し、各項目をタップしてオン/オフを保存する |
 | CHECK-02 | 表示 | 未確認・重要度順で初期表示し、確認中に並べ替えない。写真は全体が見える表示で拡大可能 |
 | DELETE-01 | 即時終了 | 削除確認後に端末の鍵を削除し、開いている画面の復号済みデータを閉じる。滞在および子データを削除し、サーバー側の失敗時はエラーを表示して再試行できる |
-| DELETE-02 | 期限 | APIは期限切れ滞在を返さず、Cosmos TTLで削除する。開いている画面も期限を検査する |
+| DELETE-02 | 期限 | APIは期限切れ滞在を返さず、毎時のpurge関数がBlobメタデータ `expiresat` を見て削除する。開いている画面も期限を検査する |
 | ERROR-01 | 失敗表示 | 保存・解析・復号・認証のエラーを画面へ表示する。保存失敗を成功として扱わない |
 
 日程の登録後変更はAPIに存在するが、本版UIには編集画面を持たない。日程を間違えた場合は削除して再作成する。
@@ -63,7 +63,7 @@ flowchart TD
   S --> F[Azure Functions Flex: 所有者認可]
   F --> V[VNet統合]
   V --> P[Private Endpoint]
-  P --> C[Cosmos DB Serverless: 暗号文とTTL]
+  P --> C[Blob Storage: 暗号文と期限メタデータ]
   P --> B[Storage: 配置パッケージ]
   F -. 明示同意時の写真のみ .-> G[Foundry: gpt-6.2-sol]
   F -. 判定 .-> D[Microsoft-Decision-1.1]
@@ -71,9 +71,9 @@ flowchart TD
 
 - Web: React / TypeScript / Vite。外部CDN・解析用SDKなし。
 - API: Azure Functions Node.js 22。Static Web Appsとのリンク経由で利用し、直アクセスはEasy Authで拒否する。
-- データアクセス: Managed Identity とCosmosデータプレーンRBAC。アカウントキー認証は無効。
-- Cosmos DB / Storage: publicNetworkAccess無効、Private EndpointとPrivate DNSで接続する。組織ポリシーを緩和しない。
-- リージョン: Functions/Cosmos/監視はJapan East、SWAはEast Asia、FoundryはAustralia East。
+- データアクセス: Managed Identity とStorage Blob Data RBAC。アカウントキー認証は無効。
+- Storage（データ用コンテナー `data` を含む）: publicNetworkAccess無効、Blob用Private Endpoint 1つとPrivate DNSで接続する。組織ポリシーを緩和しない。
+- リージョン: Functions/Storage/監視はJapan East、SWAはEast Asia、FoundryはAustralia East。
 - ホーム画面追加用manifest/iconあり。Service Workerは使用せず、写真やAPIをオフラインキャッシュしない。
 
 ## 5. 暗号化・脅威モデル
@@ -86,7 +86,7 @@ flowchart TD
 
 | 脅威 | 対応・残余リスク |
 |---|---|
-| 別ユーザーによる読取 | SWA認証、API所有者検査、Cosmosの所有者パーティション |
+| 別ユーザーによる読取 | SWA認証、API所有者検査、所有者IDのSHA-256で分離したBlobパス（`u/<hash>/`） |
 | DB管理者・バックアップ読取 | 写真・品名等は暗号文。滞在日付、項目数、チェック状態、解析スコア、ユーザー識別子等のメタデータは見える |
 | 鍵の誤削除 | アカウントごとに分離。別アカウントのログイン・一括削除で他者の有効な鍵を消さない |
 | 改ざん・用途間差し替え | GCM認証タグと用途AAD。別滞在の鍵では復号不可 |
@@ -102,14 +102,14 @@ flowchart TD
 
 | データ | 保存場所 | 期限・削除 |
 |---|---|---|
-| 写真・サムネイル・宿泊先・品名 | Cosmosの暗号文 | 滞在の有効期限を各ドキュメントのTTLに設定 |
+| 写真・サムネイル・宿泊先・品名 | Blobの暗号文 | 滞在の有効期限を各Blobのメタデータ `expiresat` に設定し、毎時purgeで削除 |
 | 暗号鍵 | 所有者のブラウザIndexedDB | 本人の終了操作時、またはアプリが期限切れを検出した時 |
 | 生画像・AI応答 | ブラウザ/API/Foundry処理メモリ | アプリは平文をDB・ログに記録しない。ただし上流サービスの処理条件は別 |
-| 利用回数 | Cosmos quota文書 | UTC日単位・2日TTL。濫用防止用で、滞在の写真とは独立 |
-| Cosmosバックアップ | Azure管理 | 4時間間隔、8時間保持。削除直後に物理的に全コピーが消える保証はない |
+| 利用回数 | Blob quota文書 | UTC日単位・2日後に期限切れ。濫用防止用で、滞在の写真とは独立 |
+| Blobのバックアップ | なし | 論理削除・バージョニング・追加バックアップは構成しない。ストレージ内部の物理消去は非同期 |
 | 運用テレメトリー | Application Insights / Log Analytics | 設定上30日。本文や画像はログ記録しない。アクセスに関するメタデータは残り得る |
 
-Cosmos TTLは `_ts`（最終更新時刻）基準なので、更新のたびに絶対期限までの残秒数を再計算する。バックグラウンドの物理削除は非同期。API側でも `expiresAt` を検査する。
+削除は毎時のTimer関数 `purge` が行う。期限切れBlob、メタデータのないBlob（2日の猶予後）、親の滞在がない孤立Blob（1時間後）を削除する。保険としてライフサイクル管理で `data/` 配下を最終更新から400日後に削除する（purgeが止まった場合の上限）。読取APIも `expiresAt` を検査し、期限切れを返さない。
 
 **「宿泊終了時に全データを破棄」は、利用可能性の停止と削除要求を意味する。オフライン端末の鍵、バックアップ、IdPのログ、AI事業者の保持データまで同時刻に物理消去することは保証しない。** 端末の鍵削除は他の端末へ遠隔伝播しない。鍵を失った暗号文の復元はできない。
 
@@ -179,13 +179,13 @@ Google / Apple / X / Facebook / LINEは設定生成に対応するが、各サ�
 
 - 初期対象は少人数。快適性の目標は通常の一覧操作5秒以内、写真解析60秒以内。未達時に再操作を誘発しないエラー表示を行う。
 - 低頻度利用を優先し、Functions Flex Consumptionは最小の512 MB、Always Readyは0台、最大インスタンス数は10とする（不正な大量アクセス時の課金上振れを抑える）。待機中はゼロへ縮退するため、初回アクセスのコールドスタートを許容する。CPUも小さくなるため、2048 MBに比べて実行時間が延びる可能性がある。メモリ割当量の削減率を総料金の削減率とみなさない。
-- Cosmos DBはServerless、Foundryはトークン従量制を維持する。クラウド写真解析は無効で、モデルを配置しているだけで予約スループット課金は発生しない。端末内の画像解析はAzureの推論料金を消費しない。
+- データはBlob Storage（従量制）、Foundryはトークン従量制を維持する。クラウド写真解析は無効で、モデルを配置しているだけで予約スループット課金は発生しない。端末内の画像解析はAzureの推論料金を消費しない。
 - Log Analyticsは従量制・保持30日とし、取り込み上限はサービスが許す最小の0.023 GB/日。超過時には診断ログが欠ける。上限の反映遅延や対象外データがあるため、料金の強制上限とはみなさない。
 - 日次AI上限はユーザー単位30回（UTC日）、実行失敗時も1回として消費する。全ユーザー合計の課金上限ではない。
 - SWA Standard: 参考小売価格 約1,432円/月。
-- Private Endpoint: 1.5909円/時 × 730時間 × 2個 ≒2,323円/月。
-- 上記の固定部分は約3,755円/月。さらにPrivate DNS・Storage・Cosmos RU/容量・Functions・監視・AIトークン・通信料金等がかかる。少量利用の管理目標は合計10,000円/月未満とし、実請求で検証する。AI料金の包括的な定額見積りはしない。
-- 未使用でもSWA Standard、2つのPrivate Endpoint、Private DNS等の固定費は残る（目安: SWA Standard 約$9、Private Endpoint 約$7.3×2、Private DNS 約$0.5×2で月約$25。従量分はほぼゼロ）。SWA Freeは既存FunctionsのリンクとカスタムSNS認証に対応しない。Private EndpointはStorage/Cosmosの公開接続を禁止する組織ポリシーに従い維持する。単なるプラン変更でゼロ円にはできない。さらに削減するには、データ保存・認証・接続方式の設計変更と移行検証が必要。
+- Private Endpoint: 1.5909円/時 × 730時間 × 1個 ≒1,161円/月。
+- 上記の固定部分は約2,593円/月。さらにPrivate DNS・Storage・Functions・監視・AIトークン・通信料金等がかかる。少量利用の管理目標は合計10,000円/月未満とし、実請求で検証する。AI料金の包括的な定額見積りはしない。
+- 未使用でもSWA Standard、1つのPrivate Endpoint、Private DNS等の固定費は残る（目安: SWA Standard 約$9、Private Endpoint 約$7.3、Private DNS 約$0.5で月約$18。Cosmos DBをBlobへ移行してPrivate Endpointを1つ減らした。従量分はほぼゼロ）。SWA Freeは既存FunctionsのリンクとカスタムSNS認証に対応しない。Private EndpointはStorageの公開接続を禁止する組織ポリシーに従い維持する。単なるプラン変更でゼロ円にはできない。さらに削減するには、データ保存・認証・接続方式の設計変更と移行検証が必要。
 - サブスクリプションの請求通貨はUSD。予算アラートは60 USD（参照レート159.095円/USDで約9,546円）。為替変動・税・契約割引により異なる。80%実績、100%予測で通知する。
 - **Azure Budgetは通知であり強制停止ではない。公開GitHub認証では他者も利用できるため、月額上限を保証できない。** 公開範囲の拡大前に招待制・全体レート制限・費用連動停止を設計する。
 - 対障害: 再試行の前に一覧を確認する。複数項目保存や滞在カスケード削除は全体トランザクションではなく、失敗時に部分反映があり得る。重複防止・並行操作の強化は拡張要件。
@@ -196,9 +196,9 @@ Google / Apple / X / Facebook / LINEは設定生成に対応するが、各サ�
 - 単体試験: 所有者認可、偽装ドメイン、日付/DST、暗号文検証、Decision閾値、暗号往復・改ざん・非抽出鍵、ユーザー別鍵削除。
 - ブラウザ試験: 390×844、作成→写真→実モデルでノートPC検出（解析API呼び出しゼロ・別オリジンへの通信ゼロ）→候補保存→再読込→写真付き手動チェック→鍵削除。手動追加と任意のクラウド分岐も検査する。業務APIは模擬応答で、クラウドの認証・DB連携を代替しない。
 - 公開スモーク: HTTPS、ログイン画面、SWA `/api/me` が未認証401、GitHubリダイレクト、Microsoftログイン経路の拒否、Function直アクセス拒否。
-- 保存監査: `scripts/verify-at-rest.mjs` をPrivate Endpointへ到達できる実行環境から、Cosmos Data Reader権限で実行。本文を表示せず形状・期限を検査し、0件は合格扱いにしない。この検査だけで暗号の安全性を証明しない。
-- 合成データ試験: `scripts/smoke-cosmos.mjs` で実Cosmosに一時的な暗号文を作成し、読取・復号・別パーティションからの非表示・TTL値・削除を確認する。実ユーザー写真の保存監査や期限到達時の長時間試験とは区別する。
-- 本人の実IdPサインイン、実Cosmos読書き、iPhone実機カメラ、期限の長時間試験、実写AI精度は本番利用前に別途確認する。
+- 保存監査: `scripts/verify-at-rest.mjs` をPrivate Endpointへ到達できる実行環境から、Storage Blob Data Reader権限で実行。本文を表示せず形状・期限を検査し、0件は合格扱いにしない。この検査だけで暗号の安全性を証明しない。
+- 合成データ試験: `scripts/smoke-blob.mjs` で実Blobに一時的な暗号文を作成し、読取・復号・作成専用条件（409）・期限メタデータ・削除を確認する。実ユーザー写真の保存監査や期限到達時の長時間試験とは区別する。
+- 本人の実IdPサインイン、実Blob読書き、iPhone実機カメラ、期限の長時間試験、実写AI精度は本番利用前に別途確認する。
 
 ## 12. 変更管理
 
@@ -210,7 +210,7 @@ Google / Apple / X / Facebook / LINEは設定生成に対応するが、各サ�
 
 - [Static Web Apps認証](https://learn.microsoft.com/azure/static-web-apps/authentication-authorization)
 - [カスタム認証](https://learn.microsoft.com/azure/static-web-apps/authentication-custom)
-- [Cosmos DB TTL](https://learn.microsoft.com/azure/cosmos-db/nosql/time-to-live)
+- [Blob Storageのライフサイクル管理](https://learn.microsoft.com/azure/storage/blobs/lifecycle-management-overview)
 - [Azure OpenAIのデータ処理](https://learn.microsoft.com/legal/cognitive-services/openai/data-privacy)
 - [Microsoft Decision](https://ai.azure.com/catalog/models/Microsoft-Decision-1.1)
 - [Azure小売価格API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices)

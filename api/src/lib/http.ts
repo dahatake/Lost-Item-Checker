@@ -26,7 +26,8 @@ export function secured(handler: (c: Ctx) => Promise<HttpResponseInit>) {
     try {
       return await handler({ principal: result.principal, owner: ownerKey(result.principal), req, context });
     } catch (e: unknown) {
-      const code = (e as { code?: number | string })?.code;
+      const status = (e as { statusCode?: number })?.statusCode;
+      const code = status ?? (e as { code?: number | string })?.code;
       if (code === 404) return err(404, 'not_found');
       if (code === 409) return err(409, 'conflict');
       if (code === 412) return err(409, 'conflict');

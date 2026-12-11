@@ -1,37 +1,48 @@
-import { app } from '@azure/functions';
+import { app, HttpResponseInit } from '@azure/functions';
 import { randomUUID } from 'node:crypto';
 import { err, json, readJson, secured } from '../lib/http';
-import { data, ItemDoc, PhotoDoc, StayDoc } from '../lib/store';
-import { ttlSeconds, validateStayDates } from '../lib/ttl';
+import {
+  data,
+  deletePrefix,
+  getJson,
+  ItemDoc,
+  ownerPrefix,
+  photoPath,
+  putJson,
+  Sealed,
+  StayDoc,
+  stayPath,
+  stayPrefix,
+  thumbPath,
+  update,
+} from '../lib/store';
+import { EXPIRES_META } from '../lib/retention';
+import { validateStayDates } from '../lib/ttl';
 import { isId, isSealed, LIMITS, sealed } from '../lib/validate';
-
-type ChildDoc = PhotoDoc | ItemDoc;
 
 export async function loadStay(owner: string, stayId: string, now = Date.now()): Promise<StayDoc | null> {
   if (!isId(stayId)) return null;
-  try {
-    const { resource } = await data().item(stayId, owner).read<StayDoc>();
-    // Cosmos hides expired items, but double-check in case TTL deletion lags.
-    if (!resource || resource.type !== 'stay' || resource.expiresAt <= now) return null;
-    return resource;
-  } catch (e) {
-    if ((e as { code?: number }).code === 404) return null;
-    throw e;
-  }
+  const r = await getJson<StayDoc>(stayPath(owner, stayId));
+  // The hourly purge may lag; never serve anything past its expiry.
+  if (!r || r.value.expiresAt <= now) return null;
+  return r.value;
 }
 
-export async function listChildren(owner: string, stayId: string): Promise<ChildDoc[]> {
-  const { resources } = await data()
-    .items.query<ChildDoc>(
-      {
-        query: 'SELECT * FROM c WHERE c.stayId = @s AND (c.type = "item" OR c.type = "photo")',
-        parameters: [{ name: '@s', value: stayId }],
-      },
-      { partitionKey: owner },
-    )
-    .fetchAll();
-  return resources;
+/** Read-modify-write on a live stay. Returns null when the stay is missing or expired. */
+export function updateStay(
+  owner: string,
+  stayId: string,
+  mutate: (s: StayDoc) => StayDoc | HttpResponseInit,
+): Promise<{ stay: StayDoc } | HttpResponseInit | null> {
+  return update<StayDoc, { stay: StayDoc } | HttpResponseInit | null>(stayPath(owner, stayId), (cur) => {
+    if (cur.expiresAt <= Date.now()) return { abort: null };
+    const next = mutate(cur);
+    if (!('id' in next)) return { abort: next };
+    return { value: next, expiresAt: next.expiresAt, result: { stay: next } };
+  }).then((r) => r ?? null);
 }
+
+export const isResponse = (r: unknown): r is HttpResponseInit => !!r && typeof r === 'object' && 'status' in r;
 
 const publicStay = (s: StayDoc) => ({
   id: s.id,
@@ -60,10 +71,14 @@ app.http('stays-list', {
   methods: ['GET'],
   handler: secured(async ({ owner }) => {
     const now = Date.now();
-    const { resources } = await data()
-      .items.query<StayDoc>({ query: 'SELECT * FROM c WHERE c.type = "stay"' }, { partitionKey: owner })
-      .fetchAll();
-    const stays = resources.filter((s) => s.expiresAt > now).sort((a, b) => a.checkIn.localeCompare(b.checkIn));
+    const ids: string[] = [];
+    for await (const b of data().listBlobsFlat({ prefix: `${ownerPrefix(owner)}s/`, includeMetadata: true })) {
+      const m = /\/s\/([^/]+)\/stay\.json$/.exec(b.name);
+      const exp = Number(b.metadata?.[EXPIRES_META] ?? 0);
+      if (m && exp > now) ids.push(m[1]);
+    }
+    const loaded = await Promise.all(ids.map((id) => loadStay(owner, id, now)));
+    const stays = loaded.filter((s): s is StayDoc => !!s).sort((a, b) => a.checkIn.localeCompare(b.checkIn));
     return json(200, { stays: stays.map(publicStay) });
   }),
 });
@@ -84,17 +99,16 @@ app.http('stays-create', {
     if (!v.ok) return err(400, v.error);
     const doc: StayDoc = {
       id: randomUUID(),
-      userId: owner,
-      type: 'stay',
       checkIn,
       checkOut,
       timeZone,
       title: sealed(title),
       createdAt: now,
       expiresAt: v.expiresAt,
-      ttl: ttlSeconds(v.expiresAt, now),
+      photos: [],
+      items: [],
     };
-    await data().items.create(doc);
+    await putJson(stayPath(owner, doc.id), doc, { expiresAt: doc.expiresAt, ifNoneMatch: '*' });
     return json(201, { stay: publicStay(doc) });
   }),
 });
@@ -105,15 +119,10 @@ app.http('stays-get', {
   handler: secured(async ({ owner, req }) => {
     const stay = await loadStay(owner, req.params.stayId);
     if (!stay) return err(404, 'not_found');
-    const children = await listChildren(owner, stay.id);
-    const photos = children
-      .filter((c): c is PhotoDoc => c.type === 'photo')
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map((p) => ({ id: p.id, thumb: p.thumb, createdAt: p.createdAt }));
-    const items = children
-      .filter((c): c is ItemDoc => c.type === 'item')
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map(publicItem);
+    const refs = [...stay.photos].sort((a, b) => a.createdAt - b.createdAt);
+    const thumbs = await Promise.all(refs.map((p) => getJson<Sealed>(thumbPath(owner, stay.id, p.id))));
+    const photos = refs.flatMap((p, i) => (thumbs[i] ? [{ id: p.id, thumb: thumbs[i]!.value, createdAt: p.createdAt }] : []));
+    const items = [...stay.items].sort((a, b) => a.createdAt - b.createdAt).map(publicItem);
     return json(200, { stay: publicStay(stay), photos, items });
   }),
 });
@@ -122,54 +131,49 @@ app.http('stays-update', {
   route: 'stays/{stayId}',
   methods: ['PATCH'],
   handler: secured(async ({ owner, req }) => {
-    const stay = await loadStay(owner, req.params.stayId);
-    if (!stay) return err(404, 'not_found');
+    const stayId = req.params.stayId;
+    if (!(await loadStay(owner, stayId))) return err(404, 'not_found');
     const b = await readJson(req);
     if (!b) return err(400, 'invalid_json');
-    const checkIn = typeof b.checkIn === 'string' ? b.checkIn : stay.checkIn;
-    const checkOut = typeof b.checkOut === 'string' ? b.checkOut : stay.checkOut;
-    const timeZone = typeof b.timeZone === 'string' ? b.timeZone : stay.timeZone;
     if (b.title !== undefined && !isSealed(b.title, LIMITS.titleB64)) return err(400, 'invalid_title');
-    const now = Date.now();
-    const v = validateStayDates(checkIn, checkOut, timeZone, now);
-    if (!v.ok) return err(400, v.error);
-    const updated: StayDoc = {
-      ...stay,
-      checkIn,
-      checkOut,
-      timeZone,
-      title: b.title ? sealed(b.title as never) : stay.title,
-      expiresAt: v.expiresAt,
-      ttl: ttlSeconds(v.expiresAt, now),
-    };
-    await data().item(stay.id, owner).replace(updated);
-    if (updated.expiresAt !== stay.expiresAt) {
-      // Every child carries its own expiry; move them together with the stay.
-      const children = await listChildren(owner, stay.id);
-      for (const c of children) {
-        await data().item(c.id, owner).patch([
-          { op: 'set', path: '/expiresAt', value: updated.expiresAt },
-          { op: 'set', path: '/ttl', value: ttlSeconds(updated.expiresAt, Date.now()) },
-        ]);
+    const r = await updateStay(owner, stayId, (stay) => {
+      const checkIn = typeof b.checkIn === 'string' ? b.checkIn : stay.checkIn;
+      const checkOut = typeof b.checkOut === 'string' ? b.checkOut : stay.checkOut;
+      const timeZone = typeof b.timeZone === 'string' ? b.timeZone : stay.timeZone;
+      const v = validateStayDates(checkIn, checkOut, timeZone, Date.now());
+      if (!v.ok) return err(400, v.error);
+      return {
+        ...stay,
+        checkIn,
+        checkOut,
+        timeZone,
+        title: b.title ? sealed(b.title as never) : stay.title,
+        expiresAt: v.expiresAt,
+      };
+    });
+    if (!r) return err(404, 'not_found');
+    if (isResponse(r)) return r;
+    // Photo blobs carry their own expiry metadata for the purge; keep them in step with the stay.
+    for (const p of r.stay.photos) {
+      for (const path of [photoPath(owner, stayId, p.id), thumbPath(owner, stayId, p.id)]) {
+        await data()
+          .getBlockBlobClient(path)
+          .setMetadata({ [EXPIRES_META]: String(r.stay.expiresAt) })
+          .catch((e) => {
+            if (e.statusCode !== 404) throw e;
+          });
       }
     }
-    return json(200, { stay: publicStay(updated) });
+    return json(200, { stay: publicStay(r.stay) });
   }),
 });
 
+/** Deletes the stay and everything under it. Returns stays + photos + items removed. */
 export async function deleteStayCascade(owner: string, stayId: string): Promise<number> {
-  const children = await listChildren(owner, stayId);
-  let n = 0;
-  for (const c of children) {
-    await data().item(c.id, owner).delete().catch((e) => {
-      if (e.code !== 404) throw e;
-    });
-    n++;
-  }
-  await data().item(stayId, owner).delete().catch((e) => {
-    if (e.code !== 404) throw e;
-  });
-  return n + 1;
+  const cur = await getJson<StayDoc>(stayPath(owner, stayId));
+  const count = cur ? 1 + cur.value.photos.length + cur.value.items.length : 0;
+  const removed = await deletePrefix(stayPrefix(owner, stayId));
+  return cur ? count : removed;
 }
 
 app.http('stays-delete', {

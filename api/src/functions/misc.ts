@@ -1,7 +1,7 @@
 import { app } from '@azure/functions';
 import { analyzePhoto } from '../lib/ai';
 import { err, json, readJson, secured } from '../lib/http';
-import { data, QuotaDoc } from '../lib/store';
+import { deletePrefix, getJson, listPaths, ownerPrefix, putJson, QuotaDoc, quotaPath, StayDoc } from '../lib/store';
 import { LIMITS } from '../lib/validate';
 
 const DAILY_LIMIT = Number(process.env.ANALYZE_DAILY_LIMIT ?? '30');
@@ -9,22 +9,20 @@ const CLOUD_PHOTO_ANALYSIS = process.env.ENABLE_CLOUD_PHOTO_ANALYSIS === 'true';
 const JPEG_B64_PREFIX = '/9j/'; // base64 of FF D8 FF
 
 async function consumeQuota(owner: string, now: number): Promise<boolean> {
-  const day = new Date(now).toISOString().slice(0, 10);
-  const id = `quota-${day}`;
-  const c = data();
+  const path = quotaPath(owner, new Date(now).toISOString().slice(0, 10));
+  const expiresAt = now + 2 * 86400000;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const { resource, etag } = await c.item(id, owner).read<QuotaDoc>();
-      if (!resource) {
-        const doc: QuotaDoc = { id, userId: owner, type: 'quota', count: 1, expiresAt: now + 2 * 86400000, ttl: 2 * 86400 };
-        await c.items.create(doc);
+      const cur = await getJson<QuotaDoc>(path);
+      if (!cur) {
+        await putJson(path, { count: 1 } satisfies QuotaDoc, { expiresAt, ifNoneMatch: '*' });
         return true;
       }
-      if (resource.count >= DAILY_LIMIT) return false;
-      await c.item(id, owner).replace({ ...resource, count: resource.count + 1 }, { accessCondition: { type: 'IfMatch', condition: etag! } });
+      if (cur.value.count >= DAILY_LIMIT) return false;
+      await putJson(path, { count: cur.value.count + 1 } satisfies QuotaDoc, { expiresAt, ifMatch: cur.etag });
       return true;
     } catch (e) {
-      const code = (e as { code?: number }).code;
+      const code = (e as { statusCode?: number }).statusCode;
       if (code === 409 || code === 412) continue;
       throw e;
     }
@@ -75,14 +73,15 @@ app.http('me-delete', {
   route: 'me/data',
   methods: ['DELETE'],
   handler: secured(async ({ owner }) => {
-    const { resources } = await data()
-      .items.query<{ id: string }>({ query: 'SELECT c.id FROM c' }, { partitionKey: owner })
-      .fetchAll();
-    for (const d of resources) {
-      await data().item(d.id, owner).delete().catch((e) => {
-        if (e.code !== 404) throw e;
-      });
+    const prefix = ownerPrefix(owner);
+    // Count stays, photos and items (the units the user sees) before wiping every blob under the owner.
+    let deleted = 0;
+    for (const p of await listPaths(`${prefix}s/`)) {
+      if (!p.endsWith('/stay.json')) continue;
+      const s = await getJson<StayDoc>(p);
+      if (s) deleted += 1 + s.value.photos.length + s.value.items.length;
     }
-    return json(200, { deleted: resources.length });
+    await deletePrefix(prefix);
+    return json(200, { deleted });
   }),
 });
