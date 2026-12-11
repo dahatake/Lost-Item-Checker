@@ -7,7 +7,7 @@ import { Viewer } from './StayPage';
 
 /** Departure check: every item is shown with the original photo; the user ticks each one personally. */
 export function CheckPage({ stayId }: { stayId: string }) {
-  const { data, setData, error, fullPhoto } = useStay(stayId);
+  const { data, setData, error, fullPhoto, lock } = useStay(stayId);
   const [msg, setMsg] = useState<string | null>(null);
   const [viewer, setViewer] = useState<string | null>(null);
   // Keep the order stable while the user is ticking items.
@@ -26,8 +26,13 @@ export function CheckPage({ stayId }: { stayId: string }) {
   if (error) return <p className="error">{errorText(error)}</p>;
   if (!data) return <div className="center muted">読み込み中…</div>;
   if (!data.key) {
-    go(`/s/${stayId}`);
-    return null;
+    return (
+      <>
+        <a href={`#/s/${stayId}`}>‹ 滞在の詳細に戻る</a>
+        <p>この端末に暗号鍵がないため、写真とチェックリストは表示できません。</p>
+        {msg && <p className="error">{msg}</p>}
+      </>
+    );
   }
 
   const done = items.filter((i) => i.checked).length;
@@ -56,7 +61,7 @@ export function CheckPage({ stayId }: { stayId: string }) {
   const finishAndDelete = async () => {
     if (!confirm('この滞在の写真とチェックリストを今すぐ削除します。元に戻せません。')) return;
     try {
-      await deleteStayEverywhere(stayId);
+      await deleteStayEverywhere(stayId, lock);
       go('/');
     } catch (e) {
       setMsg(errorText(e));

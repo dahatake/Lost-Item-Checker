@@ -37,9 +37,9 @@ export function App() {
     <div className="app">
       {section === 's' && stayId ? (
         sub === 'check' ? (
-          <CheckPage stayId={stayId} />
+          <CheckPage key={stayId} stayId={stayId} />
         ) : (
-          <StayPage stayId={stayId} me={me} />
+          <StayPage key={stayId} stayId={stayId} me={me} />
         )
       ) : (
         <Home me={me} />
@@ -66,7 +66,7 @@ function Login({ error }: { error: string | null }) {
       <p>部屋で撮った写真から忘れ物チェックリストを作り、出発時に写真と見比べて確認します。</p>
       <ul className="bullets">
         <li>写真と項目名はこの端末で暗号化してから保存します。サーバーには復号鍵を送信しません。</li>
-        <li>チェックアウト日の終わりに、すべてのデータが自動で削除されます。</li>
+        <li>チェックアウト日の終わりに閲覧できなくなり、保存データは順次削除されます。</li>
       </ul>
       {error && (
         <p className="error">
@@ -240,7 +240,7 @@ function NewStay({ onCancel, onCreated }: { onCancel: () => void; onCreated: (id
         </select>
       </label>
       <p className="small muted">
-        チェックアウト日の 24:00（宿泊地時間）に、この滞在の写真・チェックリストはすべて自動削除されます。
+        チェックアウト日の終わり（宿泊地時間）に閲覧できなくなり、写真・チェックリストは順次削除されます。
       </p>
       {error && <p className="error">{error}</p>}
       <div className="row">
@@ -255,8 +255,9 @@ function NewStay({ onCancel, onCreated }: { onCancel: () => void; onCreated: (id
   );
 }
 
-export async function deleteStayEverywhere(stayId: string): Promise<void> {
+export async function deleteStayEverywhere(stayId: string, onKeyDeleted: () => void): Promise<void> {
   // Shred the key first: even if the server call fails, the remaining ciphertext is unreadable and TTL removes it.
   await deleteKey(stayId);
+  onKeyDeleted();
   await api.deleteStay(stayId);
 }

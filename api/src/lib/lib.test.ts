@@ -47,6 +47,10 @@ describe('stay expiry / ttl', () => {
     // Europe DST starts 2026-03-29; midnight of 03-30 is CEST (UTC+2)
     expect(new Date(stayExpiryMs('2026-03-29', 'Europe/Paris')).toISOString()).toBe('2026-03-29T22:00:00.000Z');
   });
+  it('uses the first instant of the next day when midnight is skipped or repeated', () => {
+    expect(new Date(stayExpiryMs('2026-09-05', 'America/Santiago')).toISOString()).toBe('2026-09-06T04:00:00.000Z');
+    expect(new Date(stayExpiryMs('2026-10-31', 'America/Havana')).toISOString()).toBe('2026-11-01T04:00:00.000Z');
+  });
   it('ttl is relative to now and never below 1', () => {
     expect(ttlSeconds(10_000, 0)).toBe(10);
     expect(ttlSeconds(0, 10_000)).toBe(1);

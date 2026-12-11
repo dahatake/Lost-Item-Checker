@@ -23,6 +23,7 @@ test(`mobile checklist and crypto-shredding (mock API, ${mode})`, async ({ page,
   const writes: string[] = [];
   const errors: string[] = [];
   let analyzeCalls = 0;
+  let failDelete = mode === 'manual';
   const offOrigin: string[] = [];
   const modelResponses: number[] = [];
   page.on('request', (request) => {
@@ -68,6 +69,11 @@ test(`mobile checklist and crypto-shredding (mock API, ${mode})`, async ({ page,
       Object.assign(item, body);
       response = { ok: true, checkedAt: body?.checked ? Date.now() : null };
     } else if (path === 'stays/stay-0001' && method === 'DELETE') {
+      if (failDelete) {
+        failDelete = false;
+        await route.fulfill({ status: 500, json: { error: 'test_delete_failure' } });
+        return;
+      }
       stays.length = photos.length = items.length = 0;
       response = { deleted: 3 };
     } else if (path === 'stays/stay-0001') response = { stay: stays[0], photos, items };
@@ -116,6 +122,13 @@ test(`mobile checklist and crypto-shredding (mock API, ${mode})`, async ({ page,
   expect(String(photos[0].blob)).not.toContain('data:image');
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: /今すぐ削除して終了/ }).click();
+  if (mode === 'manual') {
+    await expect(page.locator('.error')).toBeVisible();
+    await expect(page.getByRole('img', { name: `${expectedItem}を撮影した写真` })).toHaveCount(0);
+    await expect(page.getByText(expectedItem, { exact: false })).toHaveCount(0);
+    await page.getByRole('link', { name: /滞在の詳細に戻る/ }).click();
+    await page.getByRole('button', { name: /この滞在のデータを今すぐ削除/ }).click();
+  }
   await expect(page.getByText('登録されている滞在はありません。')).toBeVisible();
   const keys = await page.evaluate(async () => new Promise<unknown[]>((resolve, reject) => {
     const request = indexedDB.open('lic-keys', 1);

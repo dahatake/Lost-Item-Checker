@@ -35,13 +35,25 @@ function tzOffsetMs(utcMs: number, tz: string): number {
   return asUtc - Math.floor(utcMs / 1000) * 1000;
 }
 
-/** UTC epoch ms of local midnight at the start of the given local date in `tz`. */
+/** UTC epoch ms of the first instant of the given local date in `tz`. */
 function localMidnightUtc(y: number, m: number, d: number, tz: string): number {
   const guess = Date.UTC(y, m - 1, d);
-  let ts = guess - tzOffsetMs(guess, tz);
-  // second pass handles DST transitions between guess and result
-  ts = guess - tzOffsetMs(ts, tz);
-  return ts;
+  const day = 86_400_000;
+  const candidates = [...new Set([guess - day, guess, guess + day].map((ts) => guess - tzOffsetMs(ts, tz)))]
+    .sort((a, b) => a - b);
+  const local = (ts: number) => ts + tzOffsetMs(ts, tz);
+  const midnight = candidates.find((ts) => local(ts) === guess);
+  if (midnight !== undefined) return midnight;
+
+  // Midnight was skipped. Find the transition, not a time on the previous day.
+  let low = candidates[0];
+  let high = candidates[candidates.length - 1];
+  while (high - low > 1000) {
+    const mid = Math.floor((low + high) / 2000) * 1000;
+    if (local(mid) < guess) low = mid;
+    else high = mid;
+  }
+  return high;
 }
 
 /** Instant at which all data of a stay must be gone: end of the check-out day in the stay's time zone. */

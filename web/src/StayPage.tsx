@@ -7,7 +7,7 @@ import { jpegUrl, preparePhoto } from './image';
 import { cleanLabel, formatYmd, isValuable, nights, remainingText, type Label } from './logic';
 
 export function StayPage({ stayId, me }: { stayId: string; me: Me }) {
-  const { data, setData, error, reload, fullPhoto } = useStay(stayId);
+  const { data, setData, error, reload, fullPhoto, lock } = useStay(stayId);
   const [viewer, setViewer] = useState<string | null>(null);
   const [capture, setCapture] = useState<File | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export function StayPage({ stayId, me }: { stayId: string; me: Me }) {
   const removeStay = async () => {
     if (!confirm('この滞在の写真とチェックリストをすべて削除します。元に戻せません。')) return;
     try {
-      await deleteStayEverywhere(stayId);
+      await deleteStayEverywhere(stayId, lock);
       go('/');
     } catch (e) {
       setMsg(errorText(e));
@@ -142,7 +142,7 @@ export function StayPage({ stayId, me }: { stayId: string; me: Me }) {
           この滞在のデータを今すぐ削除
         </button>
       </footer>
-      {viewer && <Viewer url={viewer} onClose={() => setViewer(null)} />}
+      {key && viewer && <Viewer url={viewer} onClose={() => setViewer(null)} />}
     </>
   );
 }
@@ -250,6 +250,14 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
   const [error, setError] = useState<string | null>(null);
 
   const started = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    if (photo) return () => URL.revokeObjectURL(photo.url);
+  }, [photo]);
   useEffect(() => {
     if (started.current) return;
     started.current = true;
@@ -258,7 +266,9 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
       try {
         const p = await preparePhoto(file);
         const [blob, thumb] = await Promise.all([seal(key, 'photo', p.jpeg), seal(key, 'thumb', p.thumb)]);
+        if (!mounted.current) return;
         const { photo: saved } = await api.addPhoto(data.stay.id, { blob, thumb });
+        if (!mounted.current) return;
         setPhoto({ id: saved.id, url: jpegUrl(p.jpeg), b64: toB64(p.jpeg) });
       } catch (e) {
         setError(errorText(e));
@@ -268,7 +278,6 @@ function CaptureFlow({ file, data, me, onDone }: { file: File; data: StayData; m
   }, [file, key, data.stay.id]);
 
   const finish = async () => {
-    if (photo) URL.revokeObjectURL(photo.url);
     await onDone();
   };
 

@@ -39,13 +39,29 @@ export function useStay(stayId: string) {
   const [error, setError] = useState<unknown>(null);
   const urls = useRef<string[]>([]);
   const fullCache = useRef(new Map<string, Promise<string>>());
+  const locked = useRef(false);
+
+  const clearPhotos = useCallback(() => {
+    urls.current.forEach((url) => URL.revokeObjectURL(url));
+    urls.current = [];
+    fullCache.current.forEach((p) => p.then((url) => URL.revokeObjectURL(url), () => undefined));
+    fullCache.current.clear();
+  }, []);
+
+  const lock = useCallback(() => {
+    locked.current = true;
+    clearPhotos();
+    setData((current) => current && {
+      ...current, key: null, title: '（この端末では復号できません）', photos: [], items: [],
+    });
+  }, [clearPhotos]);
 
   useEffect(() => {
     if (!data) return;
     const expire = () => {
       if (Date.now() >= data.stay.expiresAt) {
+        lock();
         setData(null);
-        urls.current.forEach((url) => URL.revokeObjectURL(url));
         void deleteKey(stayId).then(() => location.replace('/')).catch(setError);
       }
     };
@@ -55,7 +71,7 @@ export function useStay(stayId: string) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', expire);
     };
-  }, [data?.stay.expiresAt, stayId]);
+  }, [data?.stay.expiresAt, lock, stayId]);
 
   const reload = useCallback(async () => {
     try {
@@ -63,13 +79,16 @@ export function useStay(stayId: string) {
       let title = '（この端末では復号できません）';
       const photos: PhotoView[] = [];
       const items: Item[] = [];
-      if (key) {
+      if (key && !locked.current) {
         title = await openJson<string>(key, 'title', res.stay.title);
         for (const p of res.photos) {
-          const u = jpegUrl(await open(key, 'thumb', p.thumb));
+          const bytes = await open(key, 'thumb', p.thumb);
+          if (locked.current) return;
+          const u = jpegUrl(bytes);
           urls.current.push(u);
           photos.push({ id: p.id, thumbUrl: u, createdAt: p.createdAt });
         }
+        if (locked.current) return;
         for (const it of res.items) items.push({ ...it, text: await openJson<Label>(key, 'label', it.label) });
       }
       setData({ stay: res.stay, key, title, photos, items });
@@ -81,14 +100,8 @@ export function useStay(stayId: string) {
 
   useEffect(() => {
     void reload();
-    const cache = fullCache.current;
-    return () => {
-      urls.current.forEach((u) => URL.revokeObjectURL(u));
-      urls.current = [];
-      cache.forEach((p) => p.then((u) => URL.revokeObjectURL(u)).catch(() => undefined));
-      cache.clear();
-    };
-  }, [reload]);
+    return clearPhotos;
+  }, [clearPhotos, reload]);
 
   const fullPhoto = useCallback(
     (photoId: string): Promise<string> => {
@@ -96,9 +109,11 @@ export function useStay(stayId: string) {
       if (cached) return cached;
       const p = (async () => {
         const key = data?.key;
-        if (!key) throw new Error('no_key');
+        if (!key || locked.current) throw new Error('no_key');
         const { photo } = await api.photo(stayId, photoId);
-        return jpegUrl(await open(key, 'photo', photo.blob));
+        const bytes = await open(key, 'photo', photo.blob);
+        if (locked.current) throw new Error('no_key');
+        return jpegUrl(bytes);
       })();
       p.catch(() => fullCache.current.delete(photoId));
       fullCache.current.set(photoId, p);
@@ -107,5 +122,5 @@ export function useStay(stayId: string) {
     [data?.key, stayId],
   );
 
-  return { data, setData, error, reload, fullPhoto };
+  return { data, setData, error, reload, fullPhoto, lock };
 }
